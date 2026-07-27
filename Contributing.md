@@ -158,14 +158,33 @@ cp .github/ci.yml.example .github/workflows/ci.yml
 
 ## Releasing
 
-```bash
-npm run verify              # all suites green
-npm version patch|minor|major
-npm publish                 # prepublishOnly rebuilds automatically
-git push --follow-tags
-```
+npm publishing is performed by GitHub Actions through npm **trusted publishing** (OIDC). No npm access token is stored in this repository.
 
-Pre-publish checks worth running:
+### One-time npm setup
+
+In the npm package settings, add a trusted publisher for this repository:
+
+- **Provider:** GitHub Actions
+- **Repository:** `mohammadreza-zr/api-client`
+- **Workflow:** `publish.yml`
+
+The workflow file is `.github/workflows/publish.yml`. If npm asks for an environment, leave it unset unless the workflow is updated to use the same environment.
+
+### Release steps
+
+1. Run the checks and update the version locally:
+
+   ```bash
+   npm run verify
+   npm version patch|minor|major
+   git push --follow-tags
+   ```
+
+2. Create and publish a GitHub Release for the version tag. Publishing that release runs the workflow, which installs dependencies, verifies the package, and executes `npm publish --provenance` using GitHub's short-lived OIDC identity.
+
+The workflow does not publish GitHub pre-releases. Publish a stable release for the normal npm `latest` tag, or intentionally extend the workflow if prerelease npm tags are needed.
+
+Pre-release checks worth running:
 
 ```bash
 npm pack --dry-run                          # inspect the tarball contents
