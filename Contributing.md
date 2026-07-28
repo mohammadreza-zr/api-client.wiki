@@ -4,7 +4,7 @@
 git clone https://github.com/mohammadreza-zr/api-client.git
 cd api-client
 npm install
-npm run verify   # build + run all four suites
+npm run verify   # build + run every suite
 ```
 
 ---
@@ -19,6 +19,7 @@ src/
   internal/
     core-client.ts          the full client: auth actions, refresh, engine wiring
     engine.ts               executeRequest() — the one request pipeline
+    cancel.ts               cancel registry, URL patterns, selectors, signal linking
     auth-store.ts           token state, expiry, refresh coalescing, subscribers
     broadcast.ts            BroadcastChannel tab sync + leader election
     storage.ts              Memory/Web/Cookie adapters + resolveStorage
@@ -83,7 +84,7 @@ Order matters: the worker must be inlined before the main bundle is built, or `d
 npm run verify
 ```
 
-Four suites, **121 assertions**, all against real `node:http` servers — no mocked `fetch`, because the whole point is verifying real network behaviour.
+Ten suites, **455 assertions**, all against real `node:http` servers — no mocked `fetch`, because the whole point is verifying real network behaviour.
 
 | Suite | Covers |
 |---|---|
@@ -91,6 +92,12 @@ Four suites, **121 assertions**, all against real `node:http` servers — no moc
 | `worker.mjs` | Worker parity — every core behaviour re-asserted in worker mode |
 | `audit.mjs` | Upload byte integrity, content types, `@tanstack/query-core` and SWR integration |
 | `features.mjs` | `throwError` semantics, `uploadSkewMs`, stream retry, CSRF double-submit |
+| `baseurl.mjs` | Env-var detection in every module mode, main thread and worker |
+| `storage.mjs` | Persistence across all adapters, including the worker storage bridge |
+| `cookie-auth.mjs` | httpOnly cookie mode, session restore, cross-tab propagation |
+| `cancel.mjs` | Opt-in tracking, URL patterns, keys, groups, scopes, `takeLatest` |
+| `cancel-worker.mjs` | The same, through the real worker bundle — including that the socket really closes |
+| `package.mjs` | Tarball contents, exports map, type resolution, the `prepare` hook |
 
 Some assertions are labelled `[documented]` — they lock in behaviour that is surprising but intentional, such as *"an envelope-style 500 looks like SUCCESS to react-query"*. Don't delete them; they're the argument for the current defaults.
 
@@ -147,44 +154,50 @@ House style:
 
 ## CI
 
-`.github/ci.yml.example` holds the workflow. It isn't committed to `.github/workflows/` because the GitHub App in use lacks the `workflows` permission — rename it locally to enable:
+Two workflows live in `.github/workflows/`:
 
-```bash
-mkdir -p .github/workflows
-cp .github/ci.yml.example .github/workflows/ci.yml
-```
+| Workflow | Trigger | What it does |
+|---|---|---|
+| `ci.yml` | every push and pull request | lint, typecheck, build, then the `verify/` suites on Node 20, 22 and 24 |
+| `release.yml` | pushing a `v*` tag | re-runs the full check matrix, then publishes to npm and opens a GitHub Release |
+
+A pull request cannot merge until `ci.yml` is green on every Node version in the matrix.
 
 ---
 
 ## Releasing
 
-npm publishing is performed by GitHub Actions through npm **trusted publishing** (OIDC). No npm access token is stored in this repository.
+Releases are automated. Pushing a version tag is the whole process:
+
+```bash
+npm run verify                    # optional; CI runs it again anyway
+npm version patch|minor|major     # bumps package.json, commits, creates the vX.Y.Z tag
+git push --follow-tags
+```
+
+`release.yml` then takes over:
+
+1. Verifies the tag matches the `version` in `package.json` and fails fast if they disagree.
+2. Runs lint, typecheck, build and the verification suites across Node 20, 22 and 24.
+3. Publishes to npm with `--provenance`, so the package carries a signed link back to the exact commit and workflow run that built it.
+4. Creates the GitHub Release with generated notes.
+
+Authentication uses **npm trusted publishing (OIDC)** — there is no `NPM_TOKEN` secret in this repository, and there shouldn't be. The workflow requests a short-lived credential at publish time via `id-token: write`.
 
 ### One-time npm setup
 
-In the npm package settings, add a trusted publisher for this repository:
+On [npmjs.com](https://www.npmjs.com/package/@mrzr/api-client) → the package → **Settings** → **Trusted Publishers** → **GitHub Actions**:
 
-- **Provider:** GitHub Actions
-- **Repository:** `mohammadreza-zr/api-client`
-- **Workflow:** `publish.yml`
+| Field | Value |
+|---|---|
+| Organization or user | `mohammadreza-zr` |
+| Repository | `api-client` |
+| Workflow filename | `release.yml` |
+| Environment | *(leave empty)* |
 
-The workflow file is `.github/workflows/publish.yml`. If npm asks for an environment, leave it unset unless the workflow is updated to use the same environment.
+All fields are case-sensitive, and the workflow field takes the bare filename — not the `.github/workflows/` path.
 
-### Release steps
-
-1. Run the checks and update the version locally:
-
-   ```bash
-   npm run verify
-   npm version patch|minor|major
-   git push --follow-tags
-   ```
-
-2. Create and publish a GitHub Release for the version tag. Publishing that release runs the workflow, which installs dependencies, verifies the package, and executes `npm publish --provenance` using GitHub's short-lived OIDC identity.
-
-The workflow does not publish GitHub pre-releases. Publish a stable release for the normal npm `latest` tag, or intentionally extend the workflow if prerelease npm tags are needed.
-
-Pre-release checks worth running:
+### Pre-publish checks worth running
 
 ```bash
 npm pack --dry-run                          # inspect the tarball contents
@@ -193,17 +206,18 @@ npx @arethetypeswrong/cli --pack .          # verify type resolution in every mo
 
 `files` is restricted to `dist`, `README.md` and `LICENSE`, so sources, tests and the wiki stay out of the tarball.
 
+### If a publish fails
+
+- **`E404` on a scoped package, or `ENEEDAUTH`** — trusted publishing isn't configured yet, or a field doesn't match exactly. Re-check the table above. Note the workflow deliberately strips the placeholder `_authToken` line that `actions/setup-node` writes; without that step npm sees an empty token, assumes auth is already handled and never performs the OIDC exchange.
+- **`422 … Failed to validate repository information`** — provenance requires `repository.url` in `package.json` to match the repo it's published from. Don't change it.
+- **Tag/version mismatch** — the guard step caught a tag that doesn't match `package.json`. Delete the tag, fix the version, tag again.
+- **A version can't be republished.** npm rejects re-publishing the same version, so bump and tag afresh rather than retrying the run.
+
 ---
 
 ## Documentation
 
 The wiki lives in `wiki/` and is mirrored to the GitHub Wiki. Page filenames map to wiki page names with hyphens for spaces (`Token-Refresh.md` → *Token Refresh*), and `[[Wiki Link]]` syntax resolves automatically.
-
-Sync it:
-
-```bash
-./scripts/sync-wiki.sh
-```
 
 Keep `_Sidebar.md` in step when you add a page.
 
@@ -216,3 +230,54 @@ Include the package version, runtime and framework, your `createClient` options 
 ## Security issues
 
 Open a [security advisory](https://github.com/mohammadreza-zr/api-client/security/advisories/new) rather than a public issue.
+
+---
+
+## Testing against a real project locally
+
+`dist/` is generated and git-ignored, so a fresh clone has no build. Packing or
+linking without building first ships **nothing** — or, worse, a stale build from
+an earlier commit, which looks exactly like the bug you just fixed still being
+broken.
+
+The build runs from the `prepare` hook, which npm executes for **all** of
+these — including `npm link`, the one hook `prepack` and `prepublishOnly` both
+miss:
+
+```bash
+npm link                                   # ✅ builds
+npm pack                                   # ✅ builds
+npm install /path/to/api-client            # ✅ builds (folder install)
+npm install /path/to/mrzr-api-client-1.0.1.tgz
+```
+
+Which hook fires for what:
+
+| Hook | `publish` | `pack` | folder install | **`link`** |
+|---|:--:|:--:|:--:|:--:|
+| `prepublishOnly` | ✅ | ❌ | ❌ | ❌ |
+| `prepack` | ✅ | ✅ | ✅ | ❌ |
+| **`prepare`** | ✅ | ✅ | ✅ | ✅ |
+
+When linking, use `npm run dev` alongside it so edits keep rebuilding —
+`prepare` runs once at link time, not on every change:
+
+```bash
+npm link
+npm run dev       # rebuild on change
+```
+
+`prepare` also fires on a plain `npm install` in this repo. It routes through
+`scripts/prepare.mjs`, which skips the build when the toolchain is absent, so
+`npm ci --omit=dev` still succeeds instead of failing with `tsx: not found`.
+
+After installing into your app, confirm you got the build you expect:
+
+```bash
+grep -c storageResult node_modules/@mrzr/api-client/dist/index.js
+```
+
+`verify/package.mjs` guards all of this: it packs a real tarball, installs it
+into a throwaway project, runs `npm link` from a pristine tree, and asserts the
+installed code both contains the fixes and behaves — so a packaging regression
+fails CI instead of reaching you.

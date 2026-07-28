@@ -149,7 +149,7 @@ export function useApi<R>(fn: (signal: AbortSignal) => Promise<IRes<R>>, deps: u
     fn(controller.signal)
       .then((res) => setData(res.data))
       .catch((e) => {
-        if (e instanceof ApiError && e.statusCode === 0) return; // aborted
+        if (e instanceof ApiError && e.canceled) return; // unmounted
         setError(e as ApiError);
       })
       .finally(() => setLoading(false));
@@ -164,6 +164,90 @@ export function useApi<R>(fn: (signal: AbortSignal) => Promise<IRes<R>>, deps: u
 // usage
 const { data, error, loading } = useApi((signal) => api.get<User[]>("/users", { signal }));
 ```
+
+---
+
+## Cancelling on navigation and unmount
+
+Enable cancellation once on the client:
+
+```ts
+export const api = createClient({ baseUrl, cancel: true });
+```
+
+**React — a scope per component.** Everything it started dies with it, no controller to thread through:
+
+```tsx
+function ProductPanel({ id }: { id: string }) {
+  const scope = useMemo(() => api.cancelScope(`product-${id}`), [id]);
+  useEffect(() => () => scope.cancel(), [scope]);
+
+  useEffect(() => {
+    scope.get<Product>(`/api/v1/products/${id}`).then(setProduct).catch(skipCanceled);
+  }, [scope, id]);
+}
+
+const skipCanceled = (e: unknown) => {
+  if (e instanceof ApiError && e.canceled) return;
+  throw e;
+};
+```
+
+**Next.js App Router:**
+
+```tsx
+"use client";
+const pathname = usePathname();
+useEffect(() => () => api.cancel(), [pathname]);
+```
+
+**Next.js Pages Router:**
+
+```ts
+router.events.on("routeChangeStart", () => api.cancel());
+```
+
+**Vue:**
+
+```ts
+const scope = api.cancelScope("product-detail");
+onUnmounted(() => scope.cancel());
+```
+
+**Vue Router:**
+
+```ts
+router.beforeEach((to, from, next) => {
+  if (to.path !== from.path) api.cancel();
+  next();
+});
+```
+
+**Svelte:**
+
+```ts
+import { onDestroy } from "svelte";
+const scope = api.cancelScope("dashboard");
+onDestroy(() => scope.cancel());
+```
+
+**Angular:**
+
+```ts
+@Component({ /* … */ })
+export class ProductComponent implements OnDestroy {
+  private scope = api.cancelScope("product");
+  ngOnDestroy() { this.scope.cancel(); }
+}
+```
+
+**TanStack Query / SWR:** react-query hands your `queryFn` a `signal` — wire it through and it cancels for you. Mutations get no signal and aren't canceled on unmount, so use a scope there.
+
+```ts
+useQuery({ queryKey: ["users"], queryFn: ({ signal }) => api.get<User[]>("/users", { signal }).then(r => r.data) });
+```
+
+Narrow any of these to a single screen's endpoints with a URL pattern — `api.cancel("/api/v1/products")`. Full recipes for every framework, plus the react-query and SWR specifics: **[[Cancellation]]**.
 
 ---
 
@@ -278,6 +362,67 @@ const { data: users, error } = await useAsyncData("users", () =>
   <ul v-else><li v-for="u in users" :key="u.id">{{ u.name }}</li></ul>
 </template>
 ```
+
+### Nuxt + httpOnly cookie auth
+
+When your Nuxt server routes set httpOnly cookies (`/api/auth/*`), the API lives
+on the **same origin** as the app, and the tokens are unreadable from JS.
+
+```ts
+// plugins/api.client.ts   ← .client so it never runs during SSR
+import { createClient } from "@mrzr/api-client";
+
+export default defineNuxtPlugin(() => {
+  const api = createClient({
+    // Same-origin routes: leave baseUrl empty and let them resolve
+    // against the current origin. Only set it for a separate API host.
+    authMode: "cookie",
+    credentials: "include",
+    loginUrl: "/api/auth/login",
+    refreshUrl: "/api/auth/refresh",
+    logoutUrl: "/api/auth/logout",
+  });
+
+  return { provide: { api } };
+});
+```
+
+Then detect an existing session once, on startup — the cookie survives a reload
+but is invisible to JS, so the client has to ask:
+
+```vue
+<script setup lang="ts">
+const { $api } = useNuxtApp();
+
+const state = ref(await $api.restoreSession("/api/auth/me"));
+
+async function login() {
+  await $api.login({ email: email.value, password: password.value });
+  state.value = await $api.getAuthState();   // now { isAuthenticated: true, user }
+}
+
+async function logout() {
+  await $api.logout();
+  state.value = await $api.getAuthState();
+}
+</script>
+```
+
+A few things worth getting right here:
+
+- **Use `plugins/api.client.ts`**, not `plugins/api.ts`. A universal plugin also
+  runs on the server, where each request would build its own client.
+- **You no longer need `baseUrl: window.location.origin`.** That workaround was
+  necessary before v1.0.2: a Blob worker's base is a `blob:` URL, which relative
+  paths cannot resolve against, so requests failed in worker mode. The host now
+  falls back to the page origin automatically. Setting it manually still works,
+  but guard it for SSR — `window` doesn't exist there.
+- **`restoreSession()` is what makes reloads work.** Without it `getAuthState()`
+  reports `false` on a fresh load even though the cookie is present and requests
+  succeed.
+- Cookies must reach the server: keep `credentials: "include"`, and for a
+  separate API origin the server needs `Access-Control-Allow-Credentials: true`
+  plus an explicit (non-`*`) allowed origin.
 
 ---
 
