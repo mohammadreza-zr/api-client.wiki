@@ -68,10 +68,11 @@ catch (e) {
 
 ### Interceptors
 
-There are no interceptors; the equivalents are options and hooks.
+Global interceptors are [[Plugins]] (`beforeRequest` / `afterResponse`); much of what they're usually written for is built in or a single option.
 
 | axios | api-client |
 |---|---|
+| `interceptors.request.use` / `interceptors.response.use` | A plugin with `beforeRequest` / `afterResponse` |
 | Request interceptor adding a token | Built in — `login()` / `setTokens()` |
 | Request interceptor adding headers | `headers` option, or per-request `headers` |
 | Request interceptor transforming the body | `beforeFunc` |
@@ -183,7 +184,7 @@ api.get("/users", { throwError: false });
 | `cancelToken` | `signal`, or the `cancel` option + `api.cancel()` |
 | `source.cancel()` | `api.cancel(selector)` / `scope.cancel()` |
 | `axios.isCancel(e)` | `e.canceled` |
-| `responseType` | automatic (JSON, text, or undefined) |
+| `responseType` | `responseType` (`"auto"` default: JSON, text, or a `Blob` for binary) |
 | `maxRedirects` | `redirect` |
 | `transformRequest` | `beforeFunc` |
 | `transformResponse` | `afterFunc` |

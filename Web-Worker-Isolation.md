@@ -33,7 +33,7 @@ An XSS payload running on your page has no variable to read and no storage key t
 | Host → worker | Serializable options, method, URL, body, serializable config |
 | Worker → host | `IRes` envelopes, `AuthState`, `LogEntry`, ready/failure signals |
 
-Never a token, in either direction.
+Never a token, in either direction. Every result is checked before it is posted back: the session's own tokens are removed wherever they appear, and responses from the login and refresh endpoints lose their token fields — the extractor has already captured them into the worker's closure, and the main thread receives the rest of the payload (`user`, `message`, …).
 
 ---
 
@@ -63,7 +63,8 @@ Worker mode is skipped — silently, falling back to the identical main-thread i
 | `Worker`, `Blob` or `URL.createObjectURL` missing | Unsupported runtime |
 | `extractTokens` supplied | Functions can't be structured-cloned |
 | `buildRefreshBody` supplied | Same |
-| Worker construction throws (CSP blocks `blob:`) | Caught, falls back |
+| Worker construction throws | Caught, falls back |
+| Worker fails to boot (CSP blocks `blob:` — browsers report it asynchronously — or it doesn't start within 10 s) | Requests switch to the main thread; `isWorker` becomes `false` |
 
 Always check what you actually got:
 
@@ -79,7 +80,7 @@ Blob workers need:
 Content-Security-Policy: worker-src 'self' blob:;
 ```
 
-Older browsers fall back to `child-src blob:`. Without it, `new Worker(blobUrl)` throws, the client catches it, and you get the main-thread path with no error.
+Older browsers fall back to `child-src blob:`. Without it the worker never starts: whether the browser throws from `new Worker(blobUrl)` or reports the block later through `onerror`, the client switches to the main-thread path with no error, and `api.isWorker` reads `false` from then on.
 
 ---
 
@@ -87,19 +88,33 @@ Older browsers fall back to `child-src blob:`. Without it, `new Worker(blobUrl)`
 
 ### 1. Function options don't cross
 
-`extractTokens` and `buildRefreshBody` disable worker mode entirely. These are applied on the **host** instead, so they keep working:
+`extractTokens` and `buildRefreshBody` disable worker mode **only when passed as functions** — a function cannot be structured-cloned. Their declarative forms are plain data and cross fine:
+
+```ts
+createClient({
+  extractTokens: { accessKeys: ["jwt"], refreshKeys: ["renew"], roots: ["result"] },
+  buildRefreshBody: { field: "refresh_token" },
+});
+```
+
+Other function options are applied on the **host** instead, so they keep working:
 
 | Option | Handling |
 |---|---|
 | `beforeFunc` | Applied on the main thread before the body is posted in |
-| `afterFunc` | Applied on the main thread after the result comes back |
+| `afterFunc` | Applied on the main thread after the result comes back, on success only |
 | `beforeSelectOptions` | Same |
-| `getCsrfToken` | Called on the main thread; the resulting string is forwarded |
+| `getCsrfToken` | Called on the main thread whenever the worker asks for the token |
+| `plugins` | Run on the main thread, around each call |
 | `onAuthStateChanged` / `onAuthFailure` / `onError` / `onLog` | Invoked on the main thread from worker messages |
 
 Observable behaviour is identical.
 
-### 2. `ReadableStream` bodies are rejected
+### 2. Responses are stripped of tokens
+
+The tokens stay where they are. `api.login()` resolves on the main thread with the sanitized payload, and every other response has the session's tokens removed before it crosses the boundary — so a call to the refresh endpoint, or an endpoint that echoes the bearer token, can't hand the page a token either.
+
+### 3. `ReadableStream` bodies are rejected
 
 A stream cannot be structured-cloned. Rather than an opaque `DataCloneError` from `postMessage`, you get:
 
@@ -107,11 +122,11 @@ A stream cannot be structured-cloned. Rather than an opaque `DataCloneError` fro
 
 `FormData`, `File`, `Blob`, `ArrayBuffer` and typed arrays are all transferable and work fine.
 
-### 3. CSRF cookies are read on the host
+### 4. CSRF cookies are read on the host
 
-Workers have no `document`. The host reads `document.cookie` (or calls your `getCsrfToken`) and mirrors the value into the request headers before posting. See [[CSRF Protection]].
+Workers have no `document`. When a request needs the CSRF token, the worker asks the host, which reads `document.cookie` (or calls your `getCsrfToken`) and answers. See [[CSRF Protection]].
 
-### 4. Storage is owned by the host
+### 5. Storage is owned by the host
 
 `localStorage`, `sessionStorage` and `document.cookie` are Window APIs that simply don't exist in a worker. So the adapter — whether a string kind or your own object — is built on the **main thread**, and the worker persists through it over an internal `storage` message.
 

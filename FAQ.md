@@ -6,10 +6,6 @@
 
 Because the boring parts are always rewritten by hand. Token refresh with proper concurrency control, cross-tab logout, upload content-type handling, nested query params — every project reimplements them, usually with a race condition in the refresh queue. This packages them, with zero dependencies and no bundler configuration.
 
-### How big is it?
-
-~13 KB min+gzip for the full bundle, including the inlined worker. It's `sideEffects: false`, so importing only `buildQueryString` pulls in almost nothing (~0.4 KB).
-
 ### Does it work without a bundler?
 
 Yes:
@@ -67,7 +63,7 @@ Exactly **one** refresh call. `AuthStore.coalesceRefresh` hands every concurrent
 
 ### Are tokens really never on the main thread?
 
-In worker mode with `storage: "memory"`: yes. They live in the worker's closure, and only `AuthState` (booleans, timestamps, `user`) crosses the boundary. With `storage: "local"` the persisted copy is readable by page scripts regardless of worker mode.
+In worker mode with `storage: "memory"`: yes. They live in the worker's closure, and only `AuthState` (booleans, timestamps, `user`) crosses the boundary. Even the `login()` response — which usually contains the tokens — is stripped of its token fields before it resolves on the main thread. With `storage: "local"` the persisted copy is readable by page scripts regardless of worker mode. One caveat: the **function** forms of `extractTokens` and `buildRefreshBody` cannot cross the boundary, so passing a function disables worker mode (inline fallback) — the declarative `TokenFieldMap` / `RefreshBodyConfig` forms keep it.
 
 ### Does worker isolation stop XSS?
 
@@ -97,15 +93,15 @@ Not directly — `fetch` has no upload-progress event, so no `fetch`-based clien
 
 ### Does it support Server-Sent Events or WebSockets?
 
-No. Use `EventSource` and `WebSocket` directly — they're different protocols with different lifecycles.
+It doesn't open them — use `EventSource`, `WebSocket` or socket.io directly. It does give them a credential: `api.getSocketToken(url)` fetches a socket ticket from your server over the authenticated client. See [[WebSockets and Socket.io]].
 
 ### Can I intercept requests like axios?
 
-There are no interceptors, but the equivalents exist: `headers`, `beforeFunc`, `afterFunc`, `onError`, `onLog`, and built-in auth. See the mapping in [[Migration Guide]].
+Yes, with a plugin: `beforeRequest` and `afterResponse` run around every call, like global interceptors. For a single call, `headers`, `beforeFunc` and `afterFunc` do the same. See [[Plugins]].
 
 ### Why do custom functions disable worker mode?
 
-Functions can't be structured-cloned across a `postMessage` boundary. `extractTokens` and `buildRefreshBody` run inside the request pipeline, so they must live where the pipeline does. Other function options (`getCsrfToken`, `beforeFunc`, `afterFunc`, callbacks) run on the host and keep worker mode.
+Functions can't be structured-cloned across a `postMessage` boundary. `extractTokens` and `buildRefreshBody` run inside the request pipeline, so a **function** form must live where the pipeline does and disables worker mode. Both have declarative forms — `TokenFieldMap` / `RefreshBodyConfig` — that are plain data and keep worker mode on. Other function options (`getCsrfToken`, `beforeFunc`, `afterFunc`, callbacks) run on the host and keep worker mode.
 
 ### How do I know which mode I'm in?
 

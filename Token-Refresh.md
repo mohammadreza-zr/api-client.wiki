@@ -58,7 +58,7 @@ coalesceRefresh(task) {
 }
 ```
 
-Fifty simultaneous 401s → one network call, no polling, no artificial delay. Across tabs, `BroadcastChannel` leader election narrows it further — see [[Multi-Tab Sync]].
+Fifty simultaneous 401s → one network call, no polling, no artificial delay. Across tabs, refreshes take turns through a Web Lock, and a tab adopts a sibling's result instead of refreshing again — see [[Multi-Tab Sync]].
 
 ---
 
@@ -114,7 +114,7 @@ Return `null` when the body contains no tokens; the client treats that as a fail
 
 `extractTokens` is used by **both** `login()` and `refresh()`, so one function covers both.
 
-> ⚠️ `extractTokens` and `buildRefreshBody` are functions and cannot be structured-cloned into a Web Worker. Supplying either **automatically disables worker mode**. See [[Web Worker Isolation]].
+> ⚠️ The **function** forms of `extractTokens` and `buildRefreshBody` cannot be structured-cloned into a Web Worker, so a function automatically disables worker mode. Their declarative forms — `TokenFieldMap` and `RefreshBodyConfig` — are plain data and keep worker mode on. See [[Web Worker Isolation]].
 
 ---
 
@@ -133,10 +133,12 @@ Return `null` when the body contains no tokens; the client treats that as a fail
 ## Manual refresh
 
 ```ts
-const token = await api.refresh();
-// string  → new access token ("" in cookie mode)
-// null    → refresh failed; auth has been cleared
+const ok = await api.refresh();
+// true  → session is usable again
+// false → refresh failed
 ```
+
+The new token is never returned — in worker mode it deliberately never leaves the worker, and in every mode the boolean is all a caller can act on. A `false` from an **authentication rejection** (401/403 from the refresh endpoint) clears the session everywhere and fires `onAuthFailure`. A `false` from a **server error** (5xx, rate-limit) or a **network failure** (offline, DNS, timeout) leaves the session intact — a server-side problem or a blip is not a logout, so the user is not thrown out of every tab because the train went through a tunnel.
 
 Rarely needed — the automatic paths cover normal use. It is handy for a "keep me signed in" heartbeat or right before a long operation:
 
@@ -185,7 +187,9 @@ They decode base64url in browsers, workers and Node (via `atob` or `Buffer`), re
 
 If your server issues a **new refresh token** with each refresh, it just works: `extractTokens` returns both, and `AuthStore.apply` updates both. Only the keys present in the returned pair are overwritten, so returning access-only leaves the existing refresh token intact.
 
-With rotation plus multi-tab, race conditions become a real risk — two tabs presenting the same refresh token, one of them getting rejected. Leader election plus refresh coalescing prevents this for tabs of the same origin sharing storage. Keep `multiTab: true` and use a shared storage kind (`"local"` or `"cookie"`) if you enable rotation.
+With rotation plus multi-tab, race conditions become a real risk — two tabs presenting the same refresh token, one of them getting rejected. The cross-tab refresh lock plus refresh coalescing prevents this for tabs of the same origin sharing storage. Keep `multiTab: true` and use a shared storage kind (`"local"` or `"cookie"`) if you enable rotation.
+
+The refresh request carries the CSRF header like any other write, and is bounded by the client `timeout`: an endpoint that never answers counts as a network failure, which keeps the session.
 
 ---
 

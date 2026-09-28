@@ -1,7 +1,5 @@
 # @mrzr/api-client
 
-**The HTTP layer under TanStack Query, SWR and Vue Query — it handles authentication so they don't have to.**
-
 A TypeScript-first API client focused on secure browser auth: coalesced token refresh, Web Worker token isolation, and cross-tab session sync. Zero runtime dependencies.
 
 ```bash
@@ -21,8 +19,6 @@ const { data } = await api.get<User[]>("/users");
 
 ## Is this for you?
 
-Most HTTP clients treat auth as something you bolt on with interceptors. This one treats it as the product.
-
 **Use it if** any of these are real problems:
 
 - An expired token makes 20 concurrent requests each fire their own refresh
@@ -31,21 +27,18 @@ Most HTTP clients treat auth as something you bolt on with interceptors. This on
 - You use httpOnly cookies and can't tell on page load whether a session exists
 - You need refresh to work *during* a five-minute upload
 
-**Use something else if not.** For a small `fetch` wrapper, [ky](https://github.com/sindresorhus/ky) is excellent — a third of the size, built-in retry. For the biggest ecosystem and legacy support, axios. Neither is trying to solve browser auth, and this isn't trying to out-ky ky.
+**Use something else if not.** For a small `fetch` wrapper with built-in retry, use [ky](https://github.com/sindresorhus/ky). For the widest legacy support and ecosystem, use axios. Neither focuses on browser auth.
 
 ---
 
 ## How it compares
 
-Including the rows where this library loses.
-
 | | axios | ky | @mrzr/api-client |
 |---|---|---|---|
 | Zero runtime dependencies | ✗ | ✓ | ✓ |
-| Bundle, min+gzip | ~14 KB | **~4 KB** | 13.4 KB |
 | Built on | XHR / node:http | fetch | fetch |
 | Retry with backoff | via `axios-retry` | **✓ built in** | ✗ *(not yet)* |
-| Interceptors / hooks | **✓ global** | **✓ global** | per-request transforms |
+| Interceptors / hooks | **✓ global** | **✓ global** | ✓ global, via [[Plugins]] |
 | **Coalesced token refresh** | build it yourself | build it yourself | **✓ built in** |
 | **Web Worker token isolation** | ✗ | ✗ | **✓** |
 | **Cross-tab auth sync** | ✗ | ✗ | **✓** |
@@ -53,7 +46,6 @@ Including the rows where this library loses.
 | **Cancel by URL pattern / scope** | ✗ | ✗ | **✓** |
 | CSRF double-submit | partial | ✗ | ✓ |
 
-- **Size.** 13.4 KB is axios-territory and 3× ky. ~3.8 KB of it is the inlined worker, which ships even with `worker: false` — a runtime flag can't be tree-shaken.
 - **Retry.** Not implemented. It has to interact correctly with refresh-and-retry, cancellation and `takeLatest`; shipping it half-right would be worse than not shipping it.
 
 ---
@@ -64,7 +56,7 @@ Including the rows where this library loses.
 |---|---|
 | **Coalesced refresh** | 50 simultaneous 401s trigger exactly **one** refresh call — a shared promise, not a polling loop. |
 | **Worker isolation** | Requests run in a Web Worker by default, so tokens never enter the main-thread heap. |
-| **Cross-tab sync** | Login, logout and refresh propagate over `BroadcastChannel`, with leader election. |
+| **Cross-tab sync** | Login, logout and refresh propagate over `BroadcastChannel`; tabs take turns refreshing through a Web Lock. |
 | **httpOnly cookie mode** | Including `restoreSession()`, which answers the "am I logged in?" question cookies make unanswerable from JS. |
 | **Opt-in cancellation** | Cancel by URL pattern, scope or key on page change or modal close. Real aborts, worker mode included. |
 | **Real upload support** | `FormData`, `File`, `Blob`, `ArrayBuffer`, typed arrays and `ReadableStream`, with refresh handled mid-upload. |
@@ -110,7 +102,9 @@ Failures reject with a typed `ApiError`, which is what Query and SWR need to mar
 
 ### Advanced
 - **[[Web Worker Isolation]]** — how it works, what it protects, when it disables itself
-- **[[Multi-Tab Sync]]** — BroadcastChannel, leader election
+- **[[Multi-Tab Sync]]** — BroadcastChannel, cross-tab refresh lock
+- **[[WebSockets and Socket.io]]** — hand a socket its credential without exposing the token
+- **[[Plugins]]** — optional add-ons, such as several APIs on one session
 - **[[Logging and Observability]]** — `log`, `onLog`, `onError`
 - **[[Security Model]]** — the threat model, honestly stated
 
